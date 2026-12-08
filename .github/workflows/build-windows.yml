@@ -27,7 +27,7 @@ jobs:
 
       - name: Build with PyInstaller
         run: |
-          pyinstaller --onefile --windowed --name DocumentCopyFinder --hidden-import=pyxtxt main.py
+          pyinstaller --onefile --windowed --name DocumentCopyFinder --collect-all=pyxtxt main.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
