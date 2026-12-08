@@ -4,7 +4,14 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 
-from pyxtxt import xtxt
+# Библиотеки для извлечения текста
+from docx import Document
+from pptx import Presentation
+import openpyxl
+from pypdf import PdfReader
+from striprtf.striprtf import rtf_to_text
+
+# Библиотеки для сравнения текста
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
@@ -26,16 +33,41 @@ def save_state(state):
 
 
 def extract_text_safe(filepath: Path) -> str:
-    """Извлекает текст, возвращает пустую строку при ошибке."""
+    """Извлекает текст из разных форматов, возвращает пустую строку при ошибке."""
+    ext = filepath.suffix.lower()
+    text = ""
     try:
-        text = xtxt(str(filepath))
-        return text if text else ""
+        if ext == ".txt":
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                text = f.read()
+        elif ext == ".rtf":
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                text = rtf_to_text(f.read())
+        elif ext == ".pdf":
+            reader = PdfReader(str(filepath))
+            for page in reader.pages:
+                text += (page.extract_text() or "") + "\n"
+        elif ext == ".docx":
+            doc = Document(str(filepath))
+            text = "\n".join([p.text for p in doc.paragraphs])
+        elif ext == ".pptx":
+            prs = Presentation(str(filepath))
+            for slide in prs.slides:
+                for shape in slide.shapes:
+                    if hasattr(shape, "text"):
+                        text += shape.text + "\n"
+        elif ext == ".xlsx":
+            wb = openpyxl.load_workbook(str(filepath), read_only=True, data_only=True)
+            for sheet in wb.worksheets:
+                for row in sheet.iter_rows(values_only=True):
+                    text += " ".join([str(cell) for cell in row if cell is not None]) + "\n"
+        return text
     except Exception:
         return ""
 
 
 def collect_files(folder: Path):
-    """Собирает все поддерживаемые файлы в папке (без рекурсии в подпапки)."""
+    """Собирает все поддерживаемые файлы в папке."""
     files = []
     if not folder.is_dir():
         return files
@@ -46,20 +78,17 @@ def collect_files(folder: Path):
 
 
 def analyze_folders(root_folder: Path, reindex_set: set, state: dict) -> str:
-    """
-    Анализирует подпапки. reindex_set — множество имён папок, которые нужно переиндексировать.
-    Возвращает строку с результатами.
-    """
+    """Анализирует подпапки и сравнивает файлы."""
     lines = []
     processed = set(state.get("processed_folders", []))
-
-    # Собираем все файлы из папок, которые нужно обработать
     all_files = []
+
     for folder in sorted(root_folder.iterdir()):
         if not folder.is_dir():
             continue
         folder_name = folder.name
         need_reindex = folder_name in reindex_set
+
         if folder_name in processed and not need_reindex:
             lines.append(f"[Пропуск] {folder_name} (уже обработана, нет галочки)")
             continue
@@ -72,7 +101,6 @@ def analyze_folders(root_folder: Path, reindex_set: set, state: dict) -> str:
         lines.append(f"[Обработка] {folder_name}: {len(files)} файлов")
         all_files.extend(files)
 
-        # Помечаем как обработанную
         if folder_name not in processed:
             processed.add(folder_name)
 
@@ -102,13 +130,12 @@ def analyze_folders(root_folder: Path, reindex_set: set, state: dict) -> str:
     except ValueError:
         state["processed_folders"] = list(processed)
         save_state(state)
-        return "\n".join(lines) + "\n\nНе удалось построить TF-IDF (возможно, тексты пустые)."
+        return "\n".join(lines) + "\n\nНе удалось построить TF-IDF."
 
     sim_matrix = cosine_similarity(tfidf_matrix)
-
-    # Формируем пары
     results = []
     n = len(names)
+    
     for i in range(n):
         for j in range(i + 1, n):
             score = sim_matrix[i][j]
@@ -138,8 +165,8 @@ class App:
         self.root.geometry("900x700")
         self.state = load_state()
         self.root_folder = None
-        self.folder_items = {}  # имя папки -> item_id в tree
-        self.folder_reindex = {}  # имя папки -> bool (галочка)
+        self.folder_items = {}
+        self.folder_reindex = {}
 
         # Верхняя панель
         top = ttk.Frame(root, padding=8)
@@ -148,7 +175,7 @@ class App:
         self.path_label = ttk.Label(top, text="Папка не выбрана", foreground="gray")
         self.path_label.pack(side="left", padx=10)
 
-        # Treeview для подпапок
+        # Список подпапок
         tree_frame = ttk.Frame(root, padding=8)
         tree_frame.pack(fill="both", expand=False)
         ttk.Label(tree_frame, text="Подпапки (клик по галочке — переиндексировать):").pack(anchor="w")
@@ -160,7 +187,7 @@ class App:
         self.tree.pack(fill="x", pady=4)
         self.tree.bind("<Button-1>", self.on_tree_click)
 
-        # Кнопка анализа
+        # Кнопка запуска
         btn_frame = ttk.Frame(root, padding=8)
         btn_frame.pack(fill="x")
         ttk.Button(btn_frame, text="Запустить анализ", command=self.run_analysis).pack(side="left")
@@ -184,7 +211,6 @@ class App:
         self.refresh_tree()
 
     def refresh_tree(self):
-        # Очищаем
         for item in self.tree.get_children():
             self.tree.delete(item)
         self.folder_items.clear()
@@ -197,12 +223,11 @@ class App:
             if folder.is_dir():
                 name = folder.name
                 already = name in self.state.get("processed_folders", [])
-                checked = False  # по умолчанию галочка не стоит
+                checked = False 
                 symbol = "☑" if checked else "☐"
                 item_id = self.tree.insert("", "end", text=name, values=(symbol,))
                 self.folder_items[name] = item_id
                 self.folder_reindex[name] = checked
-                # Подсветка уже обработанных (серым) — опционально
                 if already:
                     self.tree.item(item_id, tags=("processed",))
         self.tree.tag_configure("processed", foreground="gray")
@@ -212,12 +237,11 @@ class App:
         if region != "cell":
             return
         column = self.tree.identify_column(event.x)
-        if column != "#1":  # колонка "reindex"
+        if column != "#1":
             return
         item = self.tree.identify_row(event.y)
         if not item:
             return
-        # Находим имя папки по item
         folder_name = None
         for name, iid in self.folder_items.items():
             if iid == item:
@@ -246,7 +270,7 @@ class App:
         except Exception as e:
             self.result_text.delete("1.0", "end")
             self.result_text.insert("1.0", f"Ошибка: {e}")
-        # Обновить дерево (статус обработанных мог измениться)
+        
         self.refresh_tree()
 
 

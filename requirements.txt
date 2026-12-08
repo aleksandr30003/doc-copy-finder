@@ -1,2 +1,6 @@
-pyxtxt[pdf,docx,presentation,spreadsheet,rtf]
-filemetric-engine
+python-docx
+python-pptx
+openpyxl
+pypdf
+striprtf
+scikit-learn
